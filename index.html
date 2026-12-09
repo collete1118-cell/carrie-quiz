@@ -267,8 +267,31 @@
 </div>
 
 <script>
-  const QUIZ_ID = <?!= JSON.stringify(quizId).replace(/</g, '\\u003c') ?>;
-  const TOKEN = <?!= JSON.stringify(token).replace(/</g, '\\u003c') ?>;
+  // ⚠️ Apps Script [배포 → 배포 관리]의 웹 앱 URL(/exec로 끝나는 주소)을 붙여넣으세요
+  const API_URL = "https://script.google.com/macros/s/AKfycbynM_ZMmoHTThYEt9gM4LL22TVGDvyp87F-Zjfghn_xTy6P6A4zOfj8rqpD2YN2vz8H/exec";
+
+  const _params = new URLSearchParams(window.location.search);
+  const QUIZ_ID = _params.get("qid") || "";
+  const TOKEN = _params.get("t") || "";
+
+  async function apiGet(paramsObj) {
+    const qs = new URLSearchParams(paramsObj).toString();
+    const res = await fetch(`${API_URL}?${qs}`, { method: "GET", redirect: "follow" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  }
+
+  async function apiPost(payload) {
+    // Apps Script CORS 차단을 피하기 위해 반드시 text/plain 사용
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload),
+      redirect: "follow"
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  }
 
   let baseQuestions = [];
   let STUDENT_NAME = "";
@@ -686,10 +709,14 @@
     clearInterval(loadingTimer);
     loadingTimer = setInterval(() => { k = Math.min(k + 1, msgs.length - 1); el.innerText = msgs[k]; }, 5000);
 
-    google.script.run
-      .withSuccessHandler(onQuizData)
-      .withFailureHandler(() => onQuizError("연결이 불안정해요. 다시 시도해 주세요."))
-      .getQuizData(QUIZ_ID, TOKEN);
+    if (!QUIZ_ID || !TOKEN) {
+      onQuizError("유효하지 않은 링크입니다. 전체 링크로 다시 열어 주세요.");
+      return;
+    }
+
+    apiGet({ action: "getQuizData", qid: QUIZ_ID, t: TOKEN })
+      .then(onQuizData)
+      .catch(() => onQuizError("서버 연결이 불안정해요. 잠시 후 다시 시도해 주세요."));
   }
 
   function onQuizError(msg) {
@@ -1144,8 +1171,18 @@
     checkBtn.innerText = "AI Coach 분석 중...";
     const askedIdx = currentIdx;
 
-    google.script.run
-      .withSuccessHandler((res) => {
+    apiPost({
+      action: "evaluate",
+      quizId: QUIZ_ID,
+      token: TOKEN,
+      spokenText: userText,
+      partnerSpeech: q.partnerSpeech || "",
+      targetSentence: q.targetSentence || "",
+      keywordsJson: JSON.stringify(q.keywords || []),
+      level: STUDENT_LEVEL,
+      goals: STUDENT_GOALS
+    })
+      .then((res) => {
         busy = false;
         checkBtn.disabled = false; skipBtn.disabled = false; backBtn.disabled = false;
         checkBtn.innerText = "정답 확인";
@@ -1167,23 +1204,13 @@
         box.style.display = "block";
         showNextButton();
       })
-      .withFailureHandler(() => {
+      .catch(() => {
         busy = false;
         checkBtn.disabled = false; skipBtn.disabled = false; backBtn.disabled = false;
         checkBtn.innerText = "정답 확인";
         if (askedIdx !== currentIdx) return;
         notify("채점 서버에 연결하지 못했어요. 잠시 후 다시 눌러 주세요.");
-      })
-      .evaluateStudentSpeech(
-        QUIZ_ID,
-        TOKEN,
-        userText,
-        q.partnerSpeech || "",
-        q.targetSentence || "",
-        JSON.stringify(q.keywords || []),
-        STUDENT_LEVEL,
-        STUDENT_GOALS
-      );
+      });
   }
 
   function showNextButton() {
@@ -1271,18 +1298,24 @@
       </div>
     `;
 
-    google.script.run
-      .withSuccessHandler((ok) => {
+    apiPost({
+      action: "complete",
+      quizId: QUIZ_ID,
+      token: TOKEN,
+      scoreText: scoreStr,
+      missedJson: JSON.stringify(missed)
+    })
+      .then((res) => {
+        const ok = Boolean(res && res.ok);
         const el = document.getElementById("save-status");
         if (el) el.innerText = ok
           ? "완료 기록이 저장되었습니다. 틀린 표현은 다음 회차에 새 상황으로 다시 나와요!"
           : "⚠️ 기록 저장을 확인하지 못했어요. 이 화면을 캡처해 선생님께 보내 주세요.";
       })
-      .withFailureHandler(() => {
+      .catch(() => {
         const el = document.getElementById("save-status");
         if (el) el.innerText = "⚠️ 기록 저장에 실패했어요. 이 화면을 캡처해 선생님께 보내 주세요.";
-      })
-      .markQuizCompleted(QUIZ_ID, TOKEN, scoreStr, JSON.stringify(missed));
+      });
   }
 
   loadQuizData();
